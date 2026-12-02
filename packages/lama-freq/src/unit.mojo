@@ -1,305 +1,254 @@
 from std.ffi import c_int, c_long, external_call
-from std.memory import Pointer, unsafe_memcpy
+from std.memory import Pointer
+from std.collections import Array
 
-comptime HEADER_SIZE = 24
-comptime IMPORT_ENTRY_SIZE = 4
-comptime PUBLIC_ENTRY_SIZE = 9
-comptime PUBLIC_OFFSET_IN_ENTRY = 4
-comptime PUBLIC_FLAG_IN_ENTRY = 8
-comptime BytePointer = Pointer[UInt8, MutUntrackedOrigin]
-
-
-def load_i32(data: BytePointer, position: Int) -> Int:
-    return Int(data.unsafe_offset(position).unsafe_bitcast[Int32]()[])
+from disasm import DisasmBytePointer, Disassembler
+from isa import ENTRY_BEGIN, ENTRY_BEGIN_CLOSURE
+from sequence import Sequence
+from frequency import Counter
+from bitset import OffsetBitset
 
 
-def load_i32(data: List[UInt8], position: Int) -> Int:
-    var value = 0
-
-    for index in range(4):
-        value |= Int(data[position + index]) << (8 * index)
-
-    if value >= 0x80000000:
-        value -= 0x100000000
-
-    return value
+comptime MAX_SECTION_BYTES = 0x7FFFFFFF
+comptime TABLE_BUFFER_BYTES = 64 * 1024
 
 
-def pointer_slice(data: BytePointer, start: Int, end: Int) -> List[UInt8]:
-    var result = List[UInt8](unsafe_uninit_length=end - start)
-    unsafe_memcpy(
-        dest=result.unsafe_ptr(),
-        src=data.unsafe_offset(start),
-        count=end - start,
-    )
-    return result^
+struct Mapping(Movable):
+    var base: DisasmBytePointer
+    var data: DisasmBytePointer
+    var length: Int
+
+    def __init__(out self, fd: c_int, offset: Int, size: Int) raises:
+        var page_size = Int(external_call["getpagesize", c_int]())
+        var prefix = offset % page_size
+
+        self.length = prefix + size
+        self.base = DisasmBytePointer(unsafe_from_address=1)
+        self.data = self.base
+
+        if self.length:
+            var address = external_call["mmap", UInt](
+                Optional[Pointer[NoneType, MutUntrackedOrigin]](),
+                self.length,
+                c_int(1),
+                c_int(2),
+                fd,
+                c_long(offset - prefix),
+            )
+
+            if Int(address) == -1:
+                raise Error("cannot map bytecode section")
+
+            self.base = DisasmBytePointer(unsafe_from_address=Int(address))
+            self.data = self.base.unsafe_offset(prefix)
+
+    def __deinit__(deinit self):
+        if self.length:
+            _ = external_call["munmap", c_int](self.base, self.length)
+
+
+@fieldwise_init
+struct PublicSymbol(ImplicitlyCopyable):
+    var name: Int
+    var offset: Int
+    var flag: Int
+
+
+struct TableReader(Movable):
+    var descriptor: c_int
+    var position: Int
+    var end: Int
+    var name: StaticString
+    var buffer: List[UInt8]
+    var cursor: Int
+    var available: Int
+
+    def __init__(
+        out self,
+        descriptor: c_int,
+        start: Int,
+        size: Int,
+        name: StaticString,
+    ):
+        self.descriptor = descriptor
+        self.position = start
+        self.end = start + size
+        self.name = name
+        self.buffer = List[UInt8](length=TABLE_BUFFER_BYTES, fill=0)
+        self.cursor = 0
+        self.available = 0
+
+    def read_byte(mut self) raises -> Int:
+        if self.cursor == self.available:
+            var wanted = min(len(self.buffer), self.end - self.position)
+            if wanted <= 0:
+                raise Error("truncated " + String(self.name) + " table")
+            var count = external_call["pread", Int](
+                self.descriptor,
+                self.buffer.unsafe_ptr(),
+                wanted,
+                c_long(self.position),
+            )
+            if count != wanted:
+                raise Error("truncated " + String(self.name) + " table")
+            self.position += count
+            self.cursor = 0
+            self.available = count
+
+        var value = Int(self.buffer[self.cursor])
+        self.cursor += 1
+        return value
+
+    def read_i32(mut self) raises -> Int:
+        var bytes = Array[UInt8, 4](fill=0)
+        for index in range(4):
+            bytes[index] = UInt8(self.read_byte())
+        var pointer = bytes.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        return load_i32(pointer, 0)
+
+    def public_symbol(mut self) raises -> PublicSymbol:
+        return PublicSymbol(self.read_i32(), self.read_i32(), self.read_byte())
 
 
 struct Unit(Movable):
-    var file_path: String
-    var data: BytePointer
-    var image_size: Int
-    var strings_size: Int
+    var strings: Mapping
+    var code: Mapping
+    var decoder: Disassembler
+    var descriptor: c_int
     var globals_count: Int
     var imports_count: Int
     var publics_count: Int
     var imports_start: Int
     var publics_start: Int
-    var code_start: Int
-    var strings_last_nul_plus_one: Int
 
-    def __init__(out self, path: String) raises:
-        self.file_path = path
-        var fd = external_call["open", c_int](self.file_path.unsafe_ptr(), 0)
+    def __init__(out self, fd: c_int) raises:
+        self.descriptor = fd
 
-        if fd < 0:
-            raise Error(self.file_path + ": cannot open bytecode file")
+        var header = Array[Int32, 6](fill=0)
+        if (
+            external_call["pread", Int](fd, header.unsafe_ptr(), 24, c_long(0))
+            != 24
+        ):
+            raise Error("short bytecode header")
 
-        var size = Int(external_call["lseek", c_long](fd, c_long(0), c_int(2)))
+        if header[0] != 0x614D614C:
+            raise Error("bad magic, expected LaMa")
 
-        if size < 0:
-            _ = external_call["close", c_int](fd)
-            raise Error(
-                self.file_path + ": cannot determine bytecode file size"
-            )
+        if header[1] != 1:
+            raise Error("unsupported bytecode version")
 
-        self.image_size = size
+        for i in range(2, 6):
+            if header[i] < 0:
+                raise Error("negative bytecode section size or count")
 
-        if size == 0:
-            self.data = BytePointer(unsafe_from_address=1)
-        else:
-            var address = external_call["mmap", UInt](
-                Optional[Pointer[NoneType, MutUntrackedOrigin]](),
-                size,
-                c_int(1),
-                c_int(2),
-                fd,
-                c_long(0),
-            )
-            if Int(address) == -1:
-                _ = external_call["close", c_int](fd)
-                raise Error(self.file_path + ": cannot map bytecode file")
-            self.data = BytePointer(unsafe_from_address=Int(address))
-        _ = external_call["close", c_int](fd)
-        self.strings_size = 0
-        self.globals_count = 0
-        self.imports_count = 0
-        self.publics_count = 0
-        self.imports_start = HEADER_SIZE
-        self.publics_start = HEADER_SIZE
-        self.code_start = HEADER_SIZE
-        self.strings_last_nul_plus_one = 0
-        self.parse_header()
+        self.globals_count = Int(header[3])
+        self.imports_count = Int(header[4])
+        self.publics_count = Int(header[5])
+
+        var strings_size = Int(header[2])
+        self.imports_start = 24 + strings_size
+        self.publics_start = self.imports_start + 4 * self.imports_count
+
+        var code_start = (
+            24 + strings_size + 4 * Int(header[4]) + 9 * Int(header[5])
+        )
+        var file_size = Int(
+            external_call["lseek", c_long](fd, c_long(0), c_int(2))
+        )
+        var code_size = file_size - code_start
+
+        if code_size <= 0 or code_size > MAX_SECTION_BYTES:
+            raise Error("missing, truncated or oversized code section")
+
+        self.strings = Mapping(fd, 24, strings_size)
+        self.code = Mapping(fd, code_start, code_size)
+        self.decoder = Disassembler(
+            self.strings.data, strings_size, self.code.data, code_size
+        )
 
     def __deinit__(deinit self):
-        if self.image_size > 0:
-            _ = external_call["munmap", c_int](self.data, self.image_size)
+        _ = external_call["close", c_int](self.descriptor)
 
-    def fail(self, source: Int, message: String) raises:
-        raise Error(self.file_path + ": " + message)
 
-    def code_size(self) -> Int:
-        return self.image_size - self.code_start
+def string_view(unit: Unit, offset: Int) raises -> Sequence:
+    var size = Int(unit.decoder.unit.string_table_size)
+    if offset < 0 or offset >= size:
+        raise Error("string table offset is out of range")
 
-    def code_byte(self, offset: Int) -> UInt8:
-        return self.data[unsafe_offset=self.code_start + offset]
+    var data = unit.strings.data.unsafe_offset(offset)
+    var end = external_call["memchr", UInt](data, c_int(0), size - offset)
+    if not end:
+        raise Error("string is not NUL-terminated")
 
-    def code_slice(self, start: Int, end: Int) -> List[UInt8]:
-        return pointer_slice(
-            self.data, self.code_start + start, self.code_start + end
-        )
+    return Sequence(data, UInt32(Int(end) - Int(data)), 0)
 
-    def public_flag(self, index: Int) -> Int:
-        return Int(
-            self.data[
-                unsafe_offset=self.publics_start
-                + index * PUBLIC_ENTRY_SIZE
-                + PUBLIC_FLAG_IN_ENTRY
-            ]
-        )
 
-    def public_offset(self, index: Int) -> Int:
-        return load_i32(
-            self.data,
-            self.publics_start
-            + index * PUBLIC_ENTRY_SIZE
-            + PUBLIC_OFFSET_IN_ENTRY,
-        )
+def load_i32(data: DisasmBytePointer, offset: Int) -> Int:
+    # The supported platform is x86_64-LE
+    return Int(data.unsafe_offset(offset).unsafe_bitcast[Int32]()[])
 
-    def public_name(self, index: Int) -> Int:
-        return load_i32(
-            self.data, self.publics_start + index * PUBLIC_ENTRY_SIZE
-        )
 
-    def string_bytes(self, offset: Int, source: Int) raises -> List[UInt8]:
-        if offset < 0 or offset >= self.strings_size:
-            self.fail(
-                source,
-                "string table offset "
-                + String(offset)
-                + " is out of range [0, "
-                + String(self.strings_size)
-                + ")",
-            )
+def validate_symbols(
+    unit: Unit, boundaries: OffsetBitset, directory: String
+) raises:
+    var fd = unit.descriptor
 
-        if (
-            self.strings_last_nul_plus_one == 0
-            or offset >= self.strings_last_nul_plus_one
-        ):
-            self.fail(
-                source,
-                "string at table offset "
-                + String(offset)
-                + " is not NUL-terminated",
-            )
+    var imports = TableReader(
+        fd, unit.imports_start, 4 * unit.imports_count, "import"
+    )
+    for index in range(unit.imports_count):
+        var offset = imports.read_i32()
+        _ = string_view(unit, offset)
+    _ = imports^
 
-        var end = offset
+    # Symbol views use the same bounded external aggregation as instructions.
+    var names = Counter(1024 * 1024, directory)
+    var publics = TableReader(
+        fd, unit.publics_start, 9 * unit.publics_count, "public"
+    )
 
-        while self.data[unsafe_offset=HEADER_SIZE + end] != 0:
-            end += 1
+    for index in range(unit.publics_count):
+        var symbol = publics.public_symbol()
+        var name = string_view(unit, symbol.name)
+        var offset = symbol.offset
+        var flag = symbol.flag
 
-        return pointer_slice(self.data, HEADER_SIZE + offset, HEADER_SIZE + end)
+        if flag > 1:
+            raise Error("invalid public symbol flag")
 
-    def external_string(
-        self, reference: Int, source: Int
-    ) raises -> List[UInt8]:
-        var offset = -reference - 1
+        if flag == 1:
+            if offset < 0 or offset >= unit.globals_count:
+                raise Error("public global index is out of range")
+        else:
+            if offset < 0 or offset >= unit.decoder.code_size:
+                raise Error("public function offset is out of range")
 
-        if offset < 0 or offset > 0x7FFFFFFF:
-            self.fail(source, "invalid external reference " + String(reference))
+            if offset not in boundaries:
+                raise Error("public target is not an instruction boundary")
 
-        return self.string_bytes(offset, source)
+            unit.decoder.decode(offset)
 
-    def parse_header(mut self) raises:
-        if self.image_size < HEADER_SIZE:
-            self.fail(
-                -1,
-                "short bytecode header ("
-                + String(self.image_size)
-                + " bytes, need 24)",
-            )
-        if (
-            self.data[unsafe_offset=0] != 76
-            or self.data[unsafe_offset=1] != 97
-            or self.data[unsafe_offset=2] != 77
-            or self.data[unsafe_offset=3] != 97
-        ):
-            self.fail(-1, 'bad magic, expected "LaMa"')
+            var kind = unit.decoder.properties(
+                Int(unit.decoder.decoded[].opcode)
+            ).entry_kind
+            if kind != ENTRY_BEGIN and kind != ENTRY_BEGIN_CLOSURE:
+                raise Error("public target does not point to a function entry")
 
-        var version = load_i32(self.data, 4)
-        self.strings_size = load_i32(self.data, 8)
-        self.globals_count = load_i32(self.data, 12)
-        self.imports_count = load_i32(self.data, 16)
-        self.publics_count = load_i32(self.data, 20)
+        name.split = UInt32(flag)
+        names.add(name)
 
-        if version != 1:
-            self.fail(
-                -1,
-                "unsupported bytecode version "
-                + String(version)
-                + " (expected 1)",
-            )
+    names.validate_unique()
 
-        if self.strings_size < 0:
-            self.fail(
-                -1, "negative string table size " + String(self.strings_size)
-            )
 
-        if self.globals_count < 0:
-            self.fail(
-                -1, "negative globals count " + String(self.globals_count)
-            )
+def open_unit(path: String) raises -> Unit:
+    var fd = external_call["open", c_int](path.unsafe_ptr(), c_int(0))
+    if fd < 0:
+        raise Error(path + ": cannot open bytecode file")
 
-        if self.imports_count < 0:
-            self.fail(
-                -1, "negative imports count " + String(self.imports_count)
-            )
-
-        if self.publics_count < 0:
-            self.fail(
-                -1,
-                "negative public symbols count " + String(self.publics_count),
-            )
-
-        var strings_end = HEADER_SIZE + self.strings_size
-        self.imports_start = strings_end
-        self.publics_start = (
-            strings_end + self.imports_count * IMPORT_ENTRY_SIZE
-        )
-        self.code_start = (
-            self.publics_start + self.publics_count * PUBLIC_ENTRY_SIZE
-        )
-
-        if self.code_start > self.image_size:
-            self.fail(
-                -1,
-                "truncated file: need "
-                + String(self.code_start)
-                + " bytes for sections, have "
-                + String(self.image_size),
-            )
-
-        if self.code_start == self.image_size:
-            self.fail(-1, "missing code section")
-
-        if self.code_size() > 0x7FFFFFFF:
-            self.fail(
-                -1, "code section is too large: " + String(self.code_size())
-            )
-
-        for index in range(self.strings_size - 1, -1, -1):
-            if self.data[unsafe_offset=HEADER_SIZE + index] == 0:
-                self.strings_last_nul_plus_one = index + 1
-                break
-
-        for index in range(self.imports_count):
-            _ = self.string_bytes(
-                load_i32(
-                    self.data, self.imports_start + index * IMPORT_ENTRY_SIZE
-                ),
-                -1,
-            )
-
-        var names = Dict[List[UInt8], Int]()
-
-        for index in range(self.publics_count):
-            var offset = self.public_offset(index)
-            var flag = self.public_flag(index)
-            var name = self.string_bytes(self.public_name(index), -1)
-
-            if flag > 1:
-                self.fail(
-                    -1,
-                    "public symbol "
-                    + String(index)
-                    + " has invalid flag "
-                    + String(flag),
-                )
-
-            if flag == 1 and (offset < 0 or offset >= self.globals_count):
-                self.fail(
-                    -1,
-                    "public global "
-                    + String(index)
-                    + " index "
-                    + String(offset)
-                    + " is out of range [0, "
-                    + String(self.globals_count)
-                    + ")",
-                )
-
-            if flag == 0 and (offset < 0 or offset >= self.code_size() - 1):
-                self.fail(
-                    -1,
-                    "public function "
-                    + String(index)
-                    + " code offset "
-                    + String(offset)
-                    + " is out of range",
-                )
-            var namespace = names.get(name, 0)
-
-            if (namespace & (1 << flag)) != 0:
-                self.fail(-1, "duplicate public symbol")
-
-            names[name^] = namespace | (1 << flag)
+    try:
+        return Unit(fd)
+    except error:
+        _ = external_call["close", c_int](fd)
+        raise error

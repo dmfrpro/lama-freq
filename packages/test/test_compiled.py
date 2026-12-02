@@ -9,7 +9,6 @@ from toolchain import compile_lama
 from helpers import check_oracle
 from oracle import NAMES, OPERANDS, decode
 
-UNSUPPORTED_BY_UPSTREAM_DISASSEMBLER = frozenset({0x13, 0x17, *range(0x30, 0x34)})
 COMPILER_LIMITATIONS = {"test054", "test110"}
 
 
@@ -57,8 +56,6 @@ def disassembly_arguments(current):
 
 def check_upstream_disassembly(path, data, environment):
     instructions = linear_instructions(data)
-    if any(current["opcode"] in UNSUPPORTED_BY_UPSTREAM_DISASSEMBLER for current in instructions):
-        return
     result = subprocess.run(
         [environment["LAMAVM"], "--disassemble", str(path)],
         capture_output=True,

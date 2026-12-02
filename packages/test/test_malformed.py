@@ -5,7 +5,6 @@ import make_bad_bc as bad
 pytestmark = pytest.mark.malformed
 
 ACCEPTED_FOR_STATIC_ANALYSIS = {
-    "missing_eof_opcode",
     "undefined_external_function",
     "undefined_external_global",
     "missing_import",
@@ -16,6 +15,9 @@ ACCEPTED_FOR_STATIC_ANALYSIS = {
 DIAGNOSTICS = {
     "bad_magic": "bad magic",
     "bad_version": "unsupported bytecode version",
+    "code_without_eof": "does not end with EOF",
+    "missing_eof_opcode": "does not end with EOF",
+    "trailing_bytes_after_eof": "unexpected EOF inside code section",
     "unknown_opcode": "unknown opcode",
     "truncated_operand": "truncated instruction",
     "string_after_last_nul": "not NUL-terminated",
@@ -37,6 +39,7 @@ DIAGNOSTICS = {
     "eof_inside_function": "inside a function body",
     "forward_stack_mismatch": "stack depth mismatch",
     "backward_stack_mismatch": "stack depth mismatch",
+    "multiple_branch_stack_mismatch": "stack depth mismatch",
 }
 
 

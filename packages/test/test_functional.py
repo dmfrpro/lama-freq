@@ -9,7 +9,7 @@ from oracle import NAMES, expected_output
 
 pytestmark = pytest.mark.functional
 
-BASIC = public_main(begin() + const(1) + const(1) + bytes([0x19, 0x01, 0x18, 0x16, 0x77, 0xFF]))
+BASIC = public_main(begin() + const(1) + const(1) + bytes([0x19, 0x01, 0x18, 0x16, 0xFF]))
 
 
 def test_hand_computed_frequencies(run_analyzer):
@@ -30,16 +30,31 @@ def test_hand_computed_frequencies(run_analyzer):
             "DROP ; END": 1,
         }
     )
-    assert "0x77" not in output
 
 
 def test_forward_label_breaks_physical_bigram(run_analyzer):
     unit = public_main(
-        begin() + const(0) + instruction(0x50, 25) + const(1) + bytes([0x18]) + const(2) + bytes([0x16, 0x77, 0xFF])
+        begin() + const(0) + instruction(0x50, 25) + const(1) + bytes([0x18]) + const(2) + bytes([0x16, 0xFF])
     )
     rows = frequencies(check_oracle(run_analyzer, unit))
     assert "DROP ; CONST 2" not in rows
     assert rows["CJMP_Z 25 ; CONST 1"] == 1
+
+
+def test_multiple_queued_predecessors_match(run_analyzer):
+    unit = public_main(
+        begin()
+        + const(0)
+        + instruction(0x50, 29)
+        + const(0)
+        + instruction(0x50, 29)
+        + const(1)
+        + bytes([0x16, 0xFF])
+    )
+    rows = frequencies(check_oracle(run_analyzer, unit))
+    assert rows["CONST 0"] == 2
+    assert rows["CJMP_Z 29"] == 2
+    assert rows["CONST 1"] == 1
 
 
 def test_unconditional_jump_skips_code(run_analyzer):
@@ -67,6 +82,13 @@ def test_backward_label_discovered_after_fallthrough(run_analyzer):
     assert rows["DROP"] == 1
     assert rows["CJMP_Z 19"] == 1
     assert "CJMP_NZ 30 ; CONST 1" not in rows
+
+
+def test_unreachable_tail_is_not_stack_validated(run_analyzer):
+    unit = public_main(begin() + const(1) + bytes([0x16, 0x18, 0xFF]))
+    rows = frequencies(check_oracle(run_analyzer, unit))
+    assert rows["END"] == 1
+    assert "DROP" not in rows
 
 
 def test_direct_call_counts_target_and_continuation(run_analyzer):
@@ -126,7 +148,7 @@ def test_indirect_calls_activate_all_created_closures(run_analyzer):
     assert rows["CALLC 0"] == 2
 
 
-def test_unreachable_closure_body_is_not_decoded(run_analyzer):
+def test_unreachable_closure_body_is_validated(run_analyzer):
     unit = public_main(
         begin(0, 1)
         + instruction(0x54, 24, 1)
@@ -136,7 +158,8 @@ def test_unreachable_closure_body_is_not_decoded(run_analyzer):
         + i32(0, 0, 1)
         + bytes([0x77, 0xFF])
     )
-    assert "BEGIN_CLOSURE" not in check_oracle(run_analyzer, unit)
+    result = run_analyzer(unit, expect_success=False)
+    assert "unknown opcode" in result.stderr
 
 
 def test_public_roots_and_root_flag_precedence(run_analyzer):
@@ -164,15 +187,14 @@ def test_public_function_and_global_namespaces_are_independent(run_analyzer):
     assert frequencies(check_oracle(run_analyzer, unit))["CONST 1"] == 1
 
 
-def test_invalid_zero_root_does_not_hide_valid_public_root(run_analyzer):
+def test_invalid_code_before_public_entry_is_rejected(run_analyzer):
     unit = bad.with_code(
         bytes([0x77]) + begin() + const(42) + bytes([0x16, 0xFF]),
         strings=b"f\0",
         pubs=[(0, 1, 0)],
     )
-    assert frequencies(check_oracle(run_analyzer, unit))["CONST 42"] == 1
-    result = run_analyzer(unit, "--root-zero", expect_success=False)
-    assert "does not point to a function entry" in result.stderr
+    result = run_analyzer(unit, expect_success=False)
+    assert "unknown opcode" in result.stderr
 
 
 def test_strings_are_rendered_independently_of_raw_table_offsets(run_analyzer):
@@ -192,26 +214,45 @@ def test_strings_are_rendered_independently_of_raw_table_offsets(run_analyzer):
     assert rows.count((1, 'STRING "x" ; DROP')) == 2
 
 
+@pytest.mark.parametrize("payload", [b"", b'quote"slash\\\n\r\t', bytes(range(1, 256))])
+def test_string_escaping_matches_oracle(run_analyzer, payload):
+    unit = bad.with_code(
+        begin() + instruction(0x11, 0) + bytes([0x16, 0xFF]),
+        strings=payload + b"\0",
+        pubs=[(0, 0, 0)],
+    )
+    output = check_oracle(run_analyzer, unit)
+    if payload == b'quote"slash\\\n\r\t':
+        assert output.splitlines()[0] == '1\tSTRING "quote\\"slash\\n\\x0d\\x09"'
+
+
 def test_no_public_roots_produces_no_sequences(run_analyzer):
-    unit = bad.with_code(bytes([0x77, 0xFF]))
-    for extra in ((), ("--raw-counter",)):
-        result = run_analyzer(unit, "--stats", *extra)
-        assert result.stdout == ""
-        stats = statistics(result.stderr)
-        assert stats["reachable instructions"] == 0
-        assert stats["sorting runs/merges"] == 0
-        assert stats["temporary bytes written"] == 0
+    unit = bad.with_code(begin() + const(0) + bytes([0x16, 0xFF]))
+    result = run_analyzer(unit, "--stats")
+    assert result.stdout == ""
+    stats = statistics(result.stderr)
+    assert stats["reachable instructions"] == 0
+    assert stats["counter spills"] == 0
+
+
+def test_unreachable_jump_does_not_create_label(run_analyzer):
+    unit = public_main(
+        begin() + const(0) + bytes([0x18]) + const(1) + bytes([0x16]) + instruction(0x15, 14) + bytes([0xFF])
+    )
+    result = run_analyzer(unit, "--stats")
+    assert result.stdout == expected_output(unit)
+    assert frequencies(result.stdout)["CONST 0 ; DROP"] == 1
+    assert statistics(result.stderr)["jump labels"] == 0
 
 
 def test_external_merging_preserves_exact_output(run_analyzer):
     unit = public_main(
         begin() + b"".join(const(value) + bytes([0x18]) for value in range(30000)) + const(0) + bytes([0x16, 0xFF])
     )
-    for extra in ((), ("--raw-counter",)):
-        result = run_analyzer(unit, "--memory-limit-mib", "1", "--stats", *extra)
-        assert result.stdout == expected_output(unit)
-        assert len(output_rows(result.stdout)) == 90005
-        assert statistics(result.stderr)["sorting runs/merges"] > 2
+    result = run_analyzer(unit, "--memory-limit-mib", "1", "--stats")
+    assert result.stdout == expected_output(unit)
+    assert len(output_rows(result.stdout)) == 90005
+    assert statistics(result.stderr)["counter spills"] > 2
 
 
 def test_isa_cases_cover_every_countable_opcode():

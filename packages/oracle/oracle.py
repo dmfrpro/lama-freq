@@ -175,12 +175,24 @@ def analyze(data, root_zero=False):
 
 def escaped_string(strings, offset):
     end = strings.index(0, offset)
-    result = '"'
-    for byte in strings[offset:end]:
-        result += {0x22: '\\"', 0x5C: "\\\\", 0x0A: "\\n", 0x0D: "\\r", 0x09: "\\t"}.get(
-            byte, chr(byte) if 0x20 <= byte <= 0x7E else f"\\x{byte:02x}"
-        )
-    return result + '"'
+    result = ['"']
+    position = offset
+    while position < end:
+        byte = strings[position]
+        if byte == 0x22:
+            result.append('\\"')
+        elif byte == 0x5C:
+            if position + 1 < end and strings[position + 1] in (0x0A, 0x0D, 0x09):
+                result.append({0x0A: "\\n", 0x0D: "\\r", 0x09: "\\t"}[strings[position + 1]])
+                position += 2
+                continue
+            result.append("\\\\")
+        elif 0x20 <= byte <= 0x7E:
+            result.append(chr(byte))
+        else:
+            result.append(f"\\x{byte:02x}")
+        position += 1
+    return "".join(result) + '"'
 
 
 def format_instruction(raw, strings):

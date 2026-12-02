@@ -28,12 +28,9 @@ def frequencies(output):
 
 def check_oracle(run, data, *arguments, root_zero=False):
     expected = expected_output(data, root_zero)
-    output = None
-    for extra in ((), ("--raw-counter",)):
-        result = run(data, *arguments, *extra, root_zero=root_zero)
-        output = result.stdout
-        assert output == expected
-    return output
+    result = run(data, *arguments, root_zero=root_zero)
+    assert result.stdout == expected
+    return result.stdout
 
 
 def statistics(output):

@@ -1,0 +1,730 @@
+diff -ruN a/virtual_machine/disasm.c b/virtual_machine/disasm.c
+--- a/virtual_machine/disasm.c	2026-12-02 04:56:32.708511767 +0300
++++ b/virtual_machine/disasm.c	2026-12-02 04:58:03.026230977 +0300
+@@ -1,11 +1,12 @@
+ #include "disasm.h"
+-#include "bytecode.h"
+ #include "opcodes.h"
+
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <stdio.h>
+-#include <stdlib.h>
++#include <string.h>
++
++static void disassemble(FILE *f, const bytecode *bc);
+
+ static void print_escaped_string(FILE *f, const char *s) {
+   for (const uint8_t *p = (const uint8_t *)s; *p; p++) {
+@@ -43,148 +44,6 @@
+   }
+ }
+
+-static void disassemble(FILE *f, const bytecode *bc) {
+-  byte_reader reader;
+-  reader_init(&reader, bc->code, bc->code_size);
+-
+-  while (true) {
+-    size_t offset = reader_pos(&reader);
+-    uint8_t x = reader_u8(&reader);
+-
+-    fprintf(f, "0x%.8x:\t", (unsigned int)offset);
+-
+-    switch (x) {
+-    case OP_BINOP_ADD:
+-    case OP_BINOP_SUB:
+-    case OP_BINOP_MUL:
+-    case OP_BINOP_DIV:
+-    case OP_BINOP_MOD:
+-    case OP_BINOP_LT:
+-    case OP_BINOP_LE:
+-    case OP_BINOP_GT:
+-    case OP_BINOP_GE:
+-    case OP_BINOP_EQ:
+-    case OP_BINOP_NE:
+-    case OP_BINOP_AND:
+-    case OP_BINOP_OR:
+-      fprintf(f, "%s", opcode_to_string(x));
+-      break;
+-
+-    case OP_CONST:
+-      fprintf(f, "%s\t%d", opcode_to_string(x), reader_i32(&reader));
+-      break;
+-
+-    case OP_STRING:
+-      fprintf(f, "%s\t", opcode_to_string(x));
+-      print_escaped_string(f, bytecode_get_string(bc, reader_i32(&reader)));
+-      break;
+-
+-    case OP_SEXP:
+-      fprintf(f, "%s\t", opcode_to_string(x));
+-      print_escaped_string(f, bytecode_get_string(bc, reader_i32(&reader)));
+-      fprintf(f, " %d", reader_i32(&reader));
+-      break;
+-
+-    case OP_END:
+-    case OP_STA:
+-    case OP_DROP:
+-    case OP_DUP:
+-    case OP_SWAP:
+-    case OP_ELEM:
+-      fprintf(f, "%s", opcode_to_string(x));
+-      break;
+-
+-    case OP_JMP:
+-    case OP_CJMP_Z:
+-    case OP_CJMP_NZ:
+-      fprintf(f, "%s\t0x%.8x", opcode_to_string(x),
+-              (unsigned int)reader_i32(&reader));
+-      break;
+-
+-    case OP_LD_GLO:
+-    case OP_LD_LOC:
+-    case OP_LD_ARG:
+-    case OP_LD_CLO:
+-    case OP_ST_GLO:
+-    case OP_ST_LOC:
+-    case OP_ST_ARG:
+-    case OP_ST_CLO:
+-      fprintf(f, "%s\t%d", opcode_to_string(x), reader_i32(&reader));
+-      break;
+-
+-    case OP_BEGIN:
+-      fprintf(f, "%s\t%d ", opcode_to_string(x), reader_i32(&reader));
+-      fprintf(f, "%d", reader_i32(&reader));
+-      break;
+-
+-    case OP_BEGIN_CLOSURE:
+-      fprintf(f, "%s\t%d ", opcode_to_string(x), reader_i32(&reader));
+-      fprintf(f, "%d ", reader_i32(&reader));
+-      fprintf(f, "%d", reader_i32(&reader));
+-      break;
+-
+-    case OP_CLOSURE: {
+-      int32_t n;
+-      fprintf(f, "%s\t0x%.8x", opcode_to_string(x),
+-              (unsigned int)reader_i32(&reader));
+-      n = reader_i32(&reader);
+-      fprintf(f, " %d", n);
+-      for (int32_t i = 0; i < n; i++) {
+-        uint8_t ref = reader_u8(&reader);
+-        fprintf(f, " %u %d", (unsigned int)ref, reader_i32(&reader));
+-      }
+-      break;
+-    }
+-
+-    case OP_CALLC:
+-    case OP_ARRAY:
+-    case OP_LINE:
+-      fprintf(f, "%s\t%d", opcode_to_string(x), reader_i32(&reader));
+-      break;
+-
+-    case OP_CALL:
+-      fprintf(f, "%s\t0x%.8x ", opcode_to_string(x),
+-              (unsigned int)reader_i32(&reader));
+-      fprintf(f, "%d", reader_i32(&reader));
+-      break;
+-
+-    case OP_TAG:
+-      fprintf(f, "%s\t", opcode_to_string(x));
+-      print_escaped_string(f, bytecode_get_string(bc, reader_i32(&reader)));
+-      fprintf(f, " %d", reader_i32(&reader));
+-      break;
+-
+-    case OP_FAIL:
+-    case OP_FAIL_KEEP:
+-      fprintf(f, "%s\t%d", opcode_to_string(x), reader_i32(&reader));
+-      fprintf(f, "%d", reader_i32(&reader));
+-      break;
+-
+-    case OP_PATT_STR_CMP:
+-    case OP_PATT_STRING:
+-    case OP_PATT_ARRAY:
+-    case OP_PATT_SEXP:
+-    case OP_PATT_BOXED:
+-    case OP_PATT_UNBOXED:
+-    case OP_PATT_CLOSURE:
+-      fprintf(f, "%s", opcode_to_string(x));
+-      break;
+-
+-    case OP_BARRAY:
+-      fprintf(f, "%s\t%d", opcode_to_string(x), reader_i32(&reader));
+-      break;
+-
+-    case OP_EOF:
+-      fprintf(f, "%s\n", opcode_to_string(x));
+-      return;
+-
+-    default:
+-      fprintf(f, "%s\n", opcode_to_string(x));
+-    }
+-    fprintf(f, "\n");
+-  }
+-}
+-
+ void dump_bytecode(FILE *f, const bytecode *bc) {
+   bytecode_iterator pubs, imports;
+   public_symbol pub;
+@@ -225,3 +84,360 @@
+   fprintf(f, "Code:\n");
+   disassemble(f, bc);
+ }
++
++static void disassemble(FILE *f, const bytecode *bc) {
++  const uint8_t *cursor = bc->code;
++  const uint8_t *end = bc->code + bc->code_size;
++  while (cursor < end) {
++    decoded_instruction decoded;
++    disasm_status status =
++        disassemble_one(bc, &cursor, f, DISASM_STYLE_UPSTREAM, &decoded);
++    if (status != DISASM_OK) {
++      fprintf(stderr, "Disassembly error at 0x%.8x: status %d\n",
++              (unsigned int)decoded.start, status);
++      return;
++    }
++    if (fputc('\n', f) == EOF) {
++      return;
++    }
++    if (decoded.opcode == OP_EOF) {
++      if (cursor != end) {
++        fprintf(stderr, "Disassembly error at 0x%.8x: bytes after EOF\n",
++                (unsigned int)decoded.start);
++      }
++      return;
++    }
++  }
++  fprintf(stderr, "Disassembly error at 0x%.8x: missing EOF\n",
++          (unsigned int)(cursor - bc->code));
++}
++
++#define PROP(name, flow_, stack_, entry_, pop_operand_, pops_, pushes_,       \
++             target_, ordered_)                                                \
++  static const instruction_properties name = {                                 \
++      flow_, stack_, entry_, pop_operand_, pops_, pushes_, target_, ordered_}
++
++PROP(ordinary, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 0, 0, -1, 0);
++PROP(push_one, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 0, 1, -1, 0);
++PROP(binary, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 2, 1, -1, 0);
++PROP(sexp, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, 1, 0, 1, -1, 0);
++PROP(sti, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 2, 1, -1, 0);
++PROP(sta, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 3, 1, -1, 0);
++PROP(drop, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 1, 0, -1, 0);
++PROP(dup, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 1, 2, -1, 0);
++PROP(swap, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 2, 2, -1, 0);
++PROP(pop_one, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, -1, 1, 1, -1, 0);
++PROP(jump, FLOW_JUMP, STACK_DELTA, ENTRY_NONE, -1, 0, 0, 0, 1);
++PROP(end, FLOW_STOP, STACK_EXACT_ONE, ENTRY_NONE, -1, 0, 0, -1, 0);
++PROP(conditional, FLOW_CONDITIONAL, STACK_DELTA, ENTRY_NONE, -1, 1, 0, 0, 1);
++PROP(begin, FLOW_NEXT, STACK_RESET, ENTRY_BEGIN, -1, 0, 0, -1, 0);
++PROP(begin_closure, FLOW_NEXT, STACK_RESET, ENTRY_BEGIN_CLOSURE, -1, 0, 0, -1,
++     0);
++PROP(closure, FLOW_CLOSURE, STACK_DELTA, ENTRY_NONE, -1, 0, 1, 0, 0);
++PROP(indirect, FLOW_INDIRECT, STACK_DELTA, ENTRY_NONE, 0, 1, 1, -1, 0);
++PROP(call, FLOW_CALL, STACK_DELTA, ENTRY_NONE, 1, 0, 1, 0, 0);
++PROP(barray, FLOW_NEXT, STACK_DELTA, ENTRY_NONE, 0, 0, 1, -1, 0);
++PROP(fail, FLOW_STOP, STACK_DELTA, ENTRY_NONE, -1, 1, 0, -1, 0);
++PROP(fail_keep, FLOW_STOP, STACK_DELTA, ENTRY_NONE, -1, 1, 1, -1, 0);
++PROP(eof, FLOW_STOP, STACK_DELTA, ENTRY_EOF, -1, 0, 0, -1, 0);
++
++const instruction_properties *disasm_properties(uint8_t opcode) {
++  if ((opcode >= OP_BINOP_ADD && opcode <= OP_BINOP_OR) || opcode == OP_ELEM ||
++      opcode == OP_PATT_STR_CMP) {
++    return &binary;
++  }
++  if (opcode == OP_CONST || opcode == OP_STRING ||
++      (opcode >= OP_LD_GLO && opcode <= OP_LD_CLO) ||
++      (opcode >= OP_LDA_GLO && opcode <= OP_LDA_CLO)) {
++    return &push_one;
++  }
++  if (opcode >= OP_ST_GLO && opcode <= OP_ST_CLO) {
++    return &pop_one;
++  }
++  switch (opcode) {
++  case OP_SEXP:
++    return &sexp;
++  case OP_STI:
++    return &sti;
++  case OP_STA:
++    return &sta;
++  case OP_DROP:
++    return &drop;
++  case OP_DUP:
++    return &dup;
++  case OP_SWAP:
++    return &swap;
++  case OP_ARRAY:
++  case OP_TAG:
++  case OP_PATT_STRING:
++  case OP_PATT_ARRAY:
++  case OP_PATT_SEXP:
++  case OP_PATT_BOXED:
++  case OP_PATT_UNBOXED:
++  case OP_PATT_CLOSURE:
++    return &pop_one;
++  case OP_JMP:
++    return &jump;
++  case OP_END:
++  case OP_RET:
++    return &end;
++  case OP_CJMP_Z:
++  case OP_CJMP_NZ:
++    return &conditional;
++  case OP_BEGIN:
++    return &begin;
++  case OP_BEGIN_CLOSURE:
++    return &begin_closure;
++  case OP_CLOSURE:
++    return &closure;
++  case OP_CALLC:
++    return &indirect;
++  case OP_CALL:
++    return &call;
++  case OP_BARRAY:
++    return &barray;
++  case OP_FAIL:
++    return &fail;
++  case OP_FAIL_KEEP:
++    return &fail_keep;
++  case OP_EOF:
++    return &eof;
++  default:
++    return &ordinary;
++  }
++}
++
++static bool read_u8(byte_reader *reader, uint8_t *value) {
++  if (reader_eof(reader)) {
++    return false;
++  }
++  *value = reader_u8(reader);
++  return true;
++}
++
++static bool read_i32(byte_reader *reader, int32_t *value) {
++  if (reader->size - reader->pos < 4) {
++    return false;
++  }
++  *value = reader_i32(reader);
++  return true;
++}
++
++static bool is_count_kind(disasm_operand_kind kind) {
++  return kind == DISASM_OPERAND_FIELD_COUNT ||
++         kind == DISASM_OPERAND_ARGUMENT_COUNT ||
++         kind == DISASM_OPERAND_CAPTURE_COUNT || kind == DISASM_OPERAND_LENGTH;
++}
++
++static disasm_status read_operand(byte_reader *reader,
++                                  decoded_instruction *decoded, size_t index,
++                                  disasm_operand_kind kind) {
++  int32_t value;
++  if (index >= DISASM_MAX_FIXED_OPERANDS || !read_i32(reader, &value)) {
++    return DISASM_ERR_TRUNCATED;
++  }
++  decoded->operands[index] = value;
++  if (is_count_kind(kind) && value < 0) {
++    return DISASM_ERR_NEGATIVE_COUNT;
++  }
++  decoded->operand_kinds[index] = kind;
++  decoded->operand_count++;
++  return DISASM_OK;
++}
++
++static disasm_status read_operands(byte_reader *reader,
++                                   decoded_instruction *decoded,
++                                   disasm_operand_kind first) {
++  return read_operand(reader, decoded, 0, first);
++}
++
++static disasm_status read_operands2(byte_reader *reader,
++                                    decoded_instruction *decoded,
++                                    disasm_operand_kind first,
++                                    disasm_operand_kind second) {
++  disasm_status status = read_operand(reader, decoded, 0, first);
++  return status == DISASM_OK ? read_operand(reader, decoded, 1, second) : status;
++}
++
++static disasm_status read_operands3(byte_reader *reader,
++                                    decoded_instruction *decoded,
++                                    disasm_operand_kind first,
++                                    disasm_operand_kind second,
++                                    disasm_operand_kind third) {
++  disasm_status status = read_operands2(reader, decoded, first, second);
++  return status == DISASM_OK ? read_operand(reader, decoded, 2, third) : status;
++}
++
++static disasm_status decode_syntax(const bytecode *bc, const uint8_t *start,
++                                   decoded_instruction *decoded) {
++  byte_reader reader;
++  reader_init(&reader, start, (size_t)(bc->code + bc->code_size - start));
++  decoded->start = (size_t)(start - bc->code);
++  if (!read_u8(&reader, &decoded->opcode)) {
++    return DISASM_ERR_TRUNCATED;
++  }
++  if (!opcode_is_known(decoded->opcode)) {
++    return DISASM_ERR_UNKNOWN_OPCODE;
++  }
++
++  disasm_status status = DISASM_OK;
++  switch (decoded->opcode) {
++  case OP_CONST:
++  case OP_LINE:
++    status = read_operands(&reader, decoded, DISASM_OPERAND_INTEGER);
++    break;
++  case OP_STRING:
++    status = read_operands(&reader, decoded, DISASM_OPERAND_STRING);
++    break;
++  case OP_SEXP:
++  case OP_TAG:
++    status = read_operands2(&reader, decoded, DISASM_OPERAND_STRING,
++                            DISASM_OPERAND_FIELD_COUNT);
++    break;
++  case OP_JMP:
++  case OP_CJMP_Z:
++  case OP_CJMP_NZ:
++    status = read_operands(&reader, decoded, DISASM_OPERAND_TARGET);
++    break;
++  case OP_BEGIN:
++    status = read_operands2(&reader, decoded, DISASM_OPERAND_ARGUMENT_COUNT,
++                            DISASM_OPERAND_LENGTH);
++    break;
++  case OP_BEGIN_CLOSURE:
++    status = read_operands3(&reader, decoded, DISASM_OPERAND_ARGUMENT_COUNT,
++                            DISASM_OPERAND_LENGTH,
++                            DISASM_OPERAND_CAPTURE_COUNT);
++    break;
++  case OP_CALL:
++    status = read_operands2(&reader, decoded, DISASM_OPERAND_CALLABLE,
++                            DISASM_OPERAND_ARGUMENT_COUNT);
++    break;
++  case OP_CALLC:
++    status = read_operands(&reader, decoded, DISASM_OPERAND_ARGUMENT_COUNT);
++    break;
++  case OP_ARRAY:
++  case OP_BARRAY:
++    status = read_operands(&reader, decoded, DISASM_OPERAND_LENGTH);
++    break;
++  case OP_FAIL:
++  case OP_FAIL_KEEP:
++    status = read_operands2(&reader, decoded, DISASM_OPERAND_INTEGER,
++                            DISASM_OPERAND_INTEGER);
++    break;
++  case OP_CLOSURE: {
++    status = read_operands2(&reader, decoded, DISASM_OPERAND_CALLABLE,
++                            DISASM_OPERAND_CAPTURE_COUNT);
++    if (status != DISASM_OK) {
++      break;
++    }
++    int32_t count = decoded->operands[1];
++    decoded->capture_offset = decoded->start + reader.pos;
++    decoded->capture_count = (size_t)count;
++    decoded->has_variable_payload = count != 0;
++    if ((size_t)count > (reader.size - reader.pos) / 5) {
++      status = DISASM_ERR_TRUNCATED;
++      break;
++    }
++    for (int32_t index = 0; index < count; index++) {
++      if (reader.data[reader.pos + (size_t)index * 5] > 3) {
++        status = DISASM_ERR_INVALID_CAPTURE;
++        break;
++      }
++    }
++    reader.pos += (size_t)count * 5;
++    break;
++  }
++  default:
++    if ((decoded->opcode >= OP_LD_GLO && decoded->opcode <= OP_LD_CLO) ||
++        (decoded->opcode >= OP_LDA_GLO && decoded->opcode <= OP_LDA_CLO) ||
++        (decoded->opcode >= OP_ST_GLO && decoded->opcode <= OP_ST_CLO)) {
++      status = read_operands(
++          &reader, decoded,
++          (disasm_operand_kind)(DISASM_OPERAND_GLOBAL + (decoded->opcode & 3)));
++    }
++    break;
++  }
++  if (status != DISASM_OK) {
++    return status;
++  }
++
++  for (size_t index = 0; index < decoded->operand_count; index++) {
++    if (decoded->operand_kinds[index] != DISASM_OPERAND_STRING) {
++      continue;
++    }
++    int32_t offset = decoded->operands[index];
++    if (offset < 0 || (size_t)offset >= bc->string_table_size) {
++      return DISASM_ERR_STRING_RANGE;
++    }
++    const char *value = bc->string_table + offset;
++    size_t remaining = bc->string_table_size - (size_t)offset;
++    if (!memchr(value, '\0', remaining)) {
++      return DISASM_ERR_STRING_UNTERMINATED;
++    }
++  }
++
++  decoded->next = decoded->start + reader.pos;
++  return DISASM_OK;
++}
++
++static void write_instruction(FILE *out, const bytecode *bc,
++                              const decoded_instruction *decoded,
++                              disasm_style style) {
++  if (style == DISASM_STYLE_UPSTREAM) {
++    fprintf(out, "0x%.8x:\t", (unsigned int)decoded->start);
++  }
++  fprintf(out, "%s", opcode_to_string(decoded->opcode));
++
++  for (size_t index = 0; index < decoded->operand_count; index++) {
++    fprintf(out, "%s", index == 0 && style == DISASM_STYLE_UPSTREAM ? "\t" : " ");
++    int32_t value = decoded->operands[index];
++    disasm_operand_kind kind = decoded->operand_kinds[index];
++    if (kind == DISASM_OPERAND_STRING) {
++      if (style == DISASM_STYLE_FREQUENCY) {
++        fputc('"', out);
++      }
++      print_escaped_string(out, bc->string_table + value);
++      if (style == DISASM_STYLE_FREQUENCY) {
++        fputc('"', out);
++      }
++    } else if ((kind == DISASM_OPERAND_TARGET ||
++                kind == DISASM_OPERAND_CALLABLE) &&
++               style == DISASM_STYLE_UPSTREAM) {
++      fprintf(out, "0x%.8x", (unsigned int)value);
++    } else {
++      fprintf(out, "%d", value);
++    }
++  }
++
++  for (size_t index = 0; index < decoded->capture_count; index++) {
++    size_t position = decoded->capture_offset + index * 5;
++    byte_reader reader;
++    reader_init(&reader, bc->code + position + 1, 4);
++    fprintf(out, " %u %d", (unsigned int)bc->code[position], reader_i32(&reader));
++  }
++}
++
++disasm_status disassemble_one(const bytecode *bc, const uint8_t **cursor,
++                              FILE *out, disasm_style style,
++                              decoded_instruction *decoded) {
++  if (!bc || !cursor || !*cursor || !decoded ||
++      (style != DISASM_STYLE_UPSTREAM && style != DISASM_STYLE_FREQUENCY) ||
++      *cursor < bc->code || *cursor > bc->code + bc->code_size) {
++    return DISASM_ERR_INVALID_ARGUMENT;
++  }
++
++  memset(decoded, 0, sizeof(*decoded));
++  disasm_status status = decode_syntax(bc, *cursor, decoded);
++  if (status != DISASM_OK) {
++    return status;
++  }
++  if (out) {
++    write_instruction(out, bc, decoded, style);
++    if (ferror(out)) {
++      return DISASM_ERR_IO;
++    }
++  }
++  *cursor = bc->code + decoded->next;
++  return DISASM_OK;
++}
++
+diff -ruN a/virtual_machine/disasm.h b/virtual_machine/disasm.h
+--- a/virtual_machine/disasm.h	2026-12-02 04:56:32.710511783 +0300
++++ b/virtual_machine/disasm.h	2026-12-02 04:56:32.718166619 +0300
+@@ -2,8 +2,102 @@
+ #define DISASM_H
+
+ #include "bytecode.h"
++#include <stddef.h>
++#include <stdint.h>
+ #include <stdio.h>
+
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define DISASM_MAX_FIXED_OPERANDS 4
++
++typedef enum {
++  FLOW_NEXT = 0,
++  FLOW_STOP = 1,
++  FLOW_JUMP = 2,
++  FLOW_CONDITIONAL = 3,
++  FLOW_CLOSURE = 4,
++  FLOW_INDIRECT = 5,
++  FLOW_CALL = 6
++} instruction_flow;
++
++typedef enum {
++  STACK_DELTA = 0,
++  STACK_RESET = 1,
++  STACK_EXACT_ONE = 2
++} instruction_stack_rule;
++
++typedef enum {
++  ENTRY_NONE = 0,
++  ENTRY_BEGIN = 1,
++  ENTRY_BEGIN_CLOSURE = 2,
++  ENTRY_EOF = 3
++} instruction_entry_kind;
++
++typedef struct {
++  uint8_t flow;
++  uint8_t stack_rule;
++  uint8_t entry_kind;
++  int8_t pop_operand;
++  uint8_t pops;
++  uint8_t pushes;
++  int8_t target_operand;
++  uint8_t needs_ordered_validation;
++} instruction_properties;
++
++typedef enum {
++  DISASM_OK = 0,
++  DISASM_ERR_INVALID_ARGUMENT = 1,
++  DISASM_ERR_TRUNCATED = 2,
++  DISASM_ERR_UNKNOWN_OPCODE = 3,
++  DISASM_ERR_NEGATIVE_COUNT = 4,
++  DISASM_ERR_INVALID_CAPTURE = 5,
++  DISASM_ERR_STRING_RANGE = 6,
++  DISASM_ERR_STRING_UNTERMINATED = 7,
++  DISASM_ERR_IO = 8
++} disasm_status;
++
++typedef enum {
++  DISASM_STYLE_UPSTREAM = 0,
++  DISASM_STYLE_FREQUENCY = 1
++} disasm_style;
++
++typedef enum {
++  DISASM_OPERAND_INTEGER = 0,
++  DISASM_OPERAND_STRING = 1,
++  DISASM_OPERAND_TARGET = 2,
++  DISASM_OPERAND_CALLABLE = 3,
++  DISASM_OPERAND_GLOBAL = 4,
++  DISASM_OPERAND_LOCAL = 5,
++  DISASM_OPERAND_ARGUMENT = 6,
++  DISASM_OPERAND_CAPTURE = 7,
++  DISASM_OPERAND_FIELD_COUNT = 8,
++  DISASM_OPERAND_ARGUMENT_COUNT = 9,
++  DISASM_OPERAND_CAPTURE_COUNT = 10,
++  DISASM_OPERAND_LENGTH = 11
++} disasm_operand_kind;
++
++typedef struct {
++  size_t start;
++  size_t next;
++  uint8_t opcode;
++  size_t operand_count;
++  int32_t operands[DISASM_MAX_FIXED_OPERANDS];
++  disasm_operand_kind operand_kinds[DISASM_MAX_FIXED_OPERANDS];
++  size_t capture_offset;
++  size_t capture_count;
++  int has_variable_payload;
++} decoded_instruction;
++
++const instruction_properties *disasm_properties(uint8_t opcode);
++disasm_status disassemble_one(const bytecode *bc, const uint8_t **cursor,
++                              FILE *out, disasm_style style,
++                              decoded_instruction *decoded);
+ void dump_bytecode(FILE *f, const bytecode *bc);
+
++#ifdef __cplusplus
++}
++#endif
++
+ #endif // DISASM_H
+diff -ruN a/virtual_machine/opcodes.c b/virtual_machine/opcodes.c
+--- a/virtual_machine/opcodes.c	2026-12-02 04:56:32.712511799 +0300
++++ b/virtual_machine/opcodes.c	2026-12-02 04:56:32.718527758 +0300
+@@ -7,7 +7,7 @@
+   exit(EXIT_FAILURE);
+ }
+
+-const char *opcode_to_string(uint8_t opcode) {
++static const char *opcode_name(uint8_t opcode) {
+   switch ((opcode_t)opcode) {
+   case OP_BINOP_ADD:
+     return "ADD";
+@@ -41,12 +41,16 @@
+     return "STRING";
+   case OP_SEXP:
+     return "SEXP";
++  case OP_STI:
++    return "STI";
+   case OP_STA:
+     return "STA";
+   case OP_JMP:
+     return "JMP";
+   case OP_END:
+     return "END";
++  case OP_RET:
++    return "RET";
+   case OP_DROP:
+     return "DROP";
+   case OP_DUP:
+@@ -63,6 +67,14 @@
+     return "LD_ARG";
+   case OP_LD_CLO:
+     return "LD_CLO";
++  case OP_LDA_GLO:
++    return "LDA_GLO";
++  case OP_LDA_LOC:
++    return "LDA_LOC";
++  case OP_LDA_ARG:
++    return "LDA_ARG";
++  case OP_LDA_CLO:
++    return "LDA_CLO";
+   case OP_ST_GLO:
+     return "ST_GLO";
+   case OP_ST_LOC:
+@@ -114,7 +126,16 @@
+   case OP_EOF:
+     return "EOF";
+   default:
+-    unknown_opcode(opcode);
+     return NULL;
+   }
+ }
++
++const char *opcode_to_string(uint8_t opcode) {
++  const char *name = opcode_name(opcode);
++  if (!name) {
++    unknown_opcode(opcode);
++  }
++  return name;
++}
++
++bool opcode_is_known(uint8_t opcode) { return opcode_name(opcode) != NULL; }
+diff -ruN a/virtual_machine/opcodes.h b/virtual_machine/opcodes.h
+--- a/virtual_machine/opcodes.h	2026-12-02 04:56:32.714511815 +0300
++++ b/virtual_machine/opcodes.h	2026-12-02 04:56:32.718869661 +0300
+@@ -21,9 +21,11 @@
+   OP_CONST = 0x10,
+   OP_STRING = 0x11,
+   OP_SEXP = 0x12,
++  OP_STI = 0x13,
+   OP_STA = 0x14,
+   OP_JMP = 0x15,
+   OP_END = 0x16,
++  OP_RET = 0x17,
+   OP_DROP = 0x18,
+   OP_DUP = 0x19,
+   OP_SWAP = 0x1A,
+@@ -32,6 +34,10 @@
+   OP_LD_LOC = 0x21,
+   OP_LD_ARG = 0x22,
+   OP_LD_CLO = 0x23,
++  OP_LDA_GLO = 0x30,
++  OP_LDA_LOC = 0x31,
++  OP_LDA_ARG = 0x32,
++  OP_LDA_CLO = 0x33,
+   OP_ST_GLO = 0x40,
+   OP_ST_LOC = 0x41,
+   OP_ST_ARG = 0x42,
+@@ -60,6 +66,7 @@
+ } opcode_t;
+
+ const char *opcode_to_string(uint8_t opcode);
++bool opcode_is_known(uint8_t opcode);
+
+ static inline bool opcode_is_func_begin(uint8_t opcode) {
+   return opcode == OP_BEGIN || opcode == OP_BEGIN_CLOSURE;

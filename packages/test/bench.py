@@ -7,9 +7,9 @@ from pathlib import Path
 import shutil
 import sys
 
-from freq_report import diagnostic, ns_to_ms, render_report, run_measurement
+from freq_report import diagnostic, ns_to_ms, render_report, run_measurement, statistics
+from memory_model import calculate, process_bound
 from isa_cases import instruction
-import make_bad_bc as bad
 from stress_units import (
     make_dense_external,
     make_deferred_joins,
@@ -18,6 +18,7 @@ from stress_units import (
     make_pending_closures,
     make_worklist,
     write_dense_linear,
+    write_cfg_limit,
     write_near_zero,
     write_repeated_calls,
     write_repeated_closures,
@@ -26,6 +27,7 @@ from stress_units import (
 from toolchain import compile_lama
 
 CODE_SIZE = (1 << 31) - 1
+INPUT_VERSION = "reachable-validated-v2"
 
 
 @dataclass(frozen=True)
@@ -46,10 +48,7 @@ def compile_sort(path):
 
 
 def make_sparse(path):
-    path.write_bytes(bad.hdr())
-    with path.open("r+b") as output:
-        output.seek(24 + CODE_SIZE - 1)
-        output.write(bytes([0xFF]))
+    write_near_zero(path, CODE_SIZE, payload=bytes([0x18]))
 
 
 def make_variables(path):
@@ -64,6 +63,7 @@ BENCHMARKS = (
     Benchmark("stress", "dense_external", make_dense_external, ("--memory-limit-mib", "64")),
     Benchmark("stress", "fallback_replay", make_fallback_replay, ("--memory-limit-mib", "1")),
     Benchmark("stress", "deferred_joins", make_deferred_joins),
+    Benchmark("stress-full", "cfg_limit_2gib", write_cfg_limit, ("--root-zero",), timeout=7200),
     Benchmark("stress-full", "sparse_2gib", make_sparse, timeout=1800),
     Benchmark("stress-full", "near_zero_2gib", lambda path: write_near_zero(path, CODE_SIZE), timeout=1800),
     Benchmark(
@@ -101,7 +101,8 @@ def memory_mb(kib):
 def prepare_input(benchmark, work, regenerate):
     bytecode = work / "inputs" / benchmark.suite / f"{benchmark.name}.bc"
     bytecode.parent.mkdir(parents=True, exist_ok=True)
-    if not regenerate and bytecode.is_file():
+    version = bytecode.with_suffix(".version")
+    if not regenerate and bytecode.is_file() and version.is_file() and version.read_text() == INPUT_VERSION:
         print(f"  reusing {bytecode}", file=sys.stderr, flush=True)
         return bytecode
 
@@ -111,6 +112,7 @@ def prepare_input(benchmark, work, regenerate):
         partial.unlink()
     benchmark.builder(partial)
     partial.replace(bytecode)
+    version.write_text(INPUT_VERSION)
     return bytecode
 
 
@@ -123,10 +125,16 @@ def run_benchmark(benchmark, work, timeout, regenerate):
         print(f"  measuring {benchmark.name}", file=sys.stderr, flush=True)
         temporary = directory / "tmp"
         temporary.mkdir(exist_ok=True)
+        statistics_enabled = benchmark.suite == "stress-full"
+        process_budget = process_bound(bytecode)
+        command = [os.environ["ANALYZER"], "--temp-dir", str(temporary)]
+        if statistics_enabled:
+            command.append("--stats")
         result = run_measurement(
-            [os.environ["ANALYZER"], "--temp-dir", str(temporary), *benchmark.arguments, str(bytecode)],
+            [*command, *benchmark.arguments, str(bytecode)],
             directory / "output.txt",
             timeout=timeout or benchmark.timeout,
+            address_space_bytes=process_budget,
         )
         row.update(
             {
@@ -135,6 +143,27 @@ def run_benchmark(benchmark, work, timeout, regenerate):
                 "memory_mb": memory_mb(result.stats["max_rss_kib"]),
             }
         )
+        if statistics_enabled and result.returncode == 0:
+            actual = statistics(result.stderr)
+            expected = calculate(
+                bytecode,
+                actual["CFG mapping peak bytes"],
+                actual["reachability mapping bytes"],
+                actual["code instructions"],
+            )
+            row["owned_bound_bytes"] = expected["owned_bound_bytes"]
+            row["process_bound_bytes"] = expected["process_bound_bytes"]
+            if expected["process_bound_bytes"] != process_budget:
+                raise RuntimeError("process budget changed during measurement")
+            row["cfg_gib"] = round(expected["cfg_bytes"] / (1 << 30), 3)
+            row["reachability_gib"] = round(
+                expected["reachability_bytes"] / (1 << 30), 3
+            )
+            if benchmark.name == "cfg_limit_2gib":
+                if actual["CFG mapping peak bytes"] != 0:
+                    raise RuntimeError(f"CFG mapping mismatch: {actual}")
+                if actual["reachable instructions"] != CODE_SIZE - 17 or actual["bigram occurrences"] != CODE_SIZE - 18:
+                    raise RuntimeError(f"sequence count mismatch: {actual}")
         if result.returncode:
             row["status"] = "failed"
             row["diagnostic"] = "timed out" if result.timed_out else diagnostic(result.stderr)

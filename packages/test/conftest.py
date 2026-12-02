@@ -1,5 +1,6 @@
 import os
 import resource
+import shutil
 import subprocess
 
 import pytest

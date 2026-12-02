@@ -29,7 +29,10 @@
         inherit inputs;
         systems = [ "x86_64-linux" ];
         nixpkgs.config.allowUnfree = true;
-        nixpkgs.overlays = [ inputs.lama-flake.overlays.default ];
+        nixpkgs.overlays = [
+          inputs.lama-flake.overlays.default
+          (import ./packages/lama-freq/overlay.nix)
+        ];
       };
     in
     blueprint

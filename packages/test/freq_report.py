@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import signal
 import subprocess
 import time
@@ -11,11 +12,10 @@ ANALYSIS_FIELDS = {
     "reachable instructions": "reachable",
     "jump labels": "labels",
     "bigram occurrences": "bigrams",
-    "sorting runs/merges": "sorting_runs",
-    "largest sorting run set": "largest_run_set",
-    "sorting merge rounds": "merge_rounds",
-    "raw-key fallback": "raw_fallback",
-    "temporary bytes written": "temporary_bytes",
+    "counter spills": "counter_spills",
+    "code instructions": "code_instructions",
+    "CFG mapping peak bytes": "cfg_mapping_bytes",
+    "reachability mapping bytes": "reachability_bytes",
 }
 
 
@@ -109,10 +109,12 @@ def run_measurement(
     timeout: int,
     input_path: Path | None = None,
     cwd: Path | None = None,
+    address_space_bytes: int | None = None,
 ) -> Result:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     error_path = output_path.with_suffix(output_path.suffix + ".err")
     usage_path = output_path.with_suffix(output_path.suffix + ".usage")
+    usage_path.unlink(missing_ok=True)
     timer = os.environ["TIME"]
     measured_command = [
         timer,
@@ -124,6 +126,17 @@ def run_measurement(
         *command,
     ]
     stdin = input_path.open("rb") if input_path else subprocess.DEVNULL
+    preexec_fn = None
+    if address_space_bytes is not None:
+        assert address_space_bytes > 0
+
+        def set_address_space_limit():
+            resource.setrlimit(
+                resource.RLIMIT_AS,
+                (address_space_bytes, address_space_bytes),
+            )
+
+        preexec_fn = set_address_space_limit
     start = time.perf_counter_ns()
     timed_out = False
 
@@ -136,6 +149,7 @@ def run_measurement(
                 stderr=stderr,
                 cwd=cwd,
                 start_new_session=True,
+                preexec_fn=preexec_fn,
             )
             while True:
                 waited, status, _ = os.wait4(process.pid, os.WNOHANG)

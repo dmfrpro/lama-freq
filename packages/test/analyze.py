@@ -67,7 +67,7 @@ def compile_source(source: Path, work: Path, timeout: int):
 
 
 def analysis_rows(result, resources=False) -> list[dict]:
-    core = ["reachable instructions", "jump labels", "bigram occurrences"]
+    core = ["reachable instructions", "jump labels", "bigram occurrences", "counter spills"]
     fields = (
         list(ANALYSIS_FIELDS)
         if resources
@@ -128,15 +128,13 @@ def inspect(args, work: Path) -> int:
     command = [analyzer, "--stats"]
     if not args.public_only:
         command.append("--root-zero")
-    if args.raw_counter:
-        command.append("--raw-counter")
     if args.memory_limit_mib:
         command.extend(("--memory-limit-mib", str(args.memory_limit_mib)))
     command.extend(("--temp-dir", str(temporary), str(bytecode)))
 
     output_path = work / f"{name}.freq"
     result = run_measurement(command, output_path, timeout=args.timeout)
-    result.label = "raw" if args.raw_counter else "interned"
+    result.label = "counter"
     result.bytecode_bytes = bytecode.stat().st_size
     result.analysis = statistics(result.stderr)
     if "reachable instructions" not in result.analysis:
@@ -192,7 +190,6 @@ def main() -> int:
         help="show all analyzer diagnostics and per-process resource usage",
     )
     parser.add_argument("--public-only", action="store_true", help="do not add offset zero as a root")
-    parser.add_argument("--raw-counter", action="store_true")
     parser.add_argument("--memory-limit-mib", type=int)
     parser.add_argument("--limit", type=int, default=20, help="top sequences to display; 0 hides them")
     parser.add_argument(

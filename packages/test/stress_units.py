@@ -32,6 +32,40 @@ def write_dense_linear(path, code_size, pair=None, locals_=0):
     return pairs
 
 
+def write_cfg_limit(path, code_size=(1 << 31) - 1, strings_size=(1 << 31) - 1):
+    """Maximize code/string mappings and a single function's CFG arrays."""
+    prefix = begin() + const(0) + instruction(0x5B, 0)
+    suffix = bytes([0x16, 0xFF])
+    pairs, remainder = divmod(code_size - len(prefix) - len(suffix), 2)
+    if pairs < 0 or remainder or not 1 <= strings_size <= (1 << 31) - 1:
+        raise ValueError("need odd code size >= 21 and a positive int32 string size")
+    if code_size > (1 << 31) - 1:
+        raise ValueError("code size exceeds the analyzer limit")
+    chunk_size = 1 << 20
+    with path.open("wb") as output:
+        # Validating this import scans the entire string mapping. Its name is
+        # never rendered, so benchmark output stays small.
+        output.write(b"LaMa" + i32(1))
+        output.write(i32(strings_size, 0, 1, 0))
+        remaining = strings_size - 1
+        chunk = b"x" * chunk_size
+        while remaining:
+            size = min(remaining, chunk_size)
+            output.write(chunk[:size])
+            remaining -= size
+        output.write(b"\0" + i32(0))
+        output.write(prefix)
+        remaining = 2 * pairs
+        chunk = bytes([0x19, 0x18]) * (chunk_size // 2)  # DUP, DROP
+        while remaining:
+            size = min(remaining, chunk_size)
+            output.write(chunk[:size])
+            remaining -= size
+        output.write(suffix)
+        assert output.tell() == 24 + strings_size + 4 + code_size
+    return pairs
+
+
 def write_repeated_calls(path, code_size):
     pairs, remainder = divmod(code_size - 47, 10)
     assert remainder == 0
@@ -50,7 +84,7 @@ def write_repeated_calls(path, code_size):
             remaining -= chunk_pairs
         output.write(pair * remaining)
         output.write(suffix)
-        output.write(bytes([0x77]))
+        output.write(bytes([0x18]))
         assert output.tell() == 38 + target
         output.write(callee + bytes([0xFF]))
         assert output.tell() == 24 + 5 + 9 + code_size
@@ -75,7 +109,7 @@ def write_repeated_closures(path, code_size):
             remaining -= chunk_pairs
         output.write(pair * remaining)
         output.write(suffix)
-        output.write(bytes([0x77]) * 7)
+        output.write(bytes([0x18]) * 7)
         assert output.tell() == 38 + target
         output.write(callee + bytes([0xFF]))
         assert output.tell() == 24 + 5 + 9 + code_size
@@ -108,10 +142,14 @@ def write_shuffled_cfg(path, code_size):
     return blocks, targets
 
 
-def write_near_zero(path, code_size):
+def write_near_zero(path, code_size, payload=None):
     prefix = begin() + const(0) + bytes([0x16])
     remaining = code_size - len(prefix) - 1
-    payload = random.Random(0).randbytes(min(remaining, 1 << 20))
+    if payload is None:
+        rng = random.Random(0)
+        payload = bytes(rng.choice((0x18, 0x19, 0x1A)) for _ in range(min(remaining, 1 << 20)))
+    else:
+        payload *= max(1, (1 << 20) // len(payload))
     with path.open("wb") as output:
         write_main_header(output)
         output.write(prefix)

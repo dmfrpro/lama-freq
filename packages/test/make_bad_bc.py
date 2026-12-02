@@ -281,6 +281,28 @@ def _():
     return with_code(code)
 
 
+@case("multiple_branch_stack_mismatch")
+def _():
+    code = (
+        bytes([0x52])
+        + i32(0, 0)
+        + bytes([0x10])
+        + i32(0)
+        + bytes([0x50])
+        + i32(34)
+        + bytes([0x10])
+        + i32(1)
+        + bytes([0x10])
+        + i32(0)
+        + bytes([0x50])
+        + i32(34)
+        + bytes([0x18, 0x10])
+        + i32(0)
+        + bytes([0x16, 0xFF])
+    )
+    return with_code(code)
+
+
 @case("call_target_not_begin")
 def _():
     code = (
