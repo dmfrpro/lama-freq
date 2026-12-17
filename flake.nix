@@ -1,5 +1,5 @@
 {
-  description = "Reachable-only static frequency analyzer for Lama bytecode";
+  description = "Lama bytecode frequency analysis and control-flow verification";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -20,6 +20,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.blueprint.follows = "blueprint";
     };
+    lamavm = {
+      url = "github:dmfrpro/lamavm";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.blueprint.follows = "blueprint";
+      inputs.devshell.follows = "devshell";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+      inputs.lama-flake.follows = "lama-flake";
+    };
   };
 
   outputs =
@@ -37,6 +45,7 @@
     in
     blueprint
     // {
+      overlays.default = import ./packages/lama-freq/overlay.nix;
       checks = { };
     };
 }

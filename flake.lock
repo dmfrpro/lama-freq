@@ -64,6 +64,38 @@
         "type": "github"
       }
     },
+    "lamavm": {
+      "inputs": {
+        "blueprint": [
+          "blueprint"
+        ],
+        "devshell": [
+          "devshell"
+        ],
+        "lama-flake": [
+          "lama-flake"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797475994,
+        "narHash": "sha256-EeXSNQ2UAejjozsuOmRXgAPMM9VOeOOPDBxxHhsQN6Q=",
+        "owner": "dmfrpro",
+        "repo": "lamavm",
+        "rev": "f190249d1df4bdc4e0f182ff0ce238f233b08e80",
+        "type": "github"
+      },
+      "original": {
+        "owner": "dmfrpro",
+        "repo": "lamavm",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1791260994,
@@ -85,6 +117,7 @@
         "blueprint": "blueprint",
         "devshell": "devshell",
         "lama-flake": "lama-flake",
+        "lamavm": "lamavm",
         "nixpkgs": "nixpkgs",
         "treefmt-nix": "treefmt-nix"
       }

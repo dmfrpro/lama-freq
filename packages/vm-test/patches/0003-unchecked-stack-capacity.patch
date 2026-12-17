@@ -1,0 +1,41 @@
+diff --git a/include/execute_internal.h b/include/execute_internal.h
+--- a/include/execute_internal.h
++++ b/include/execute_internal.h
+@@ -100,9 +100,11 @@ static inline aint *vm_reserve(const struct insn *in, int32_t n)
+ {
+ 	aint *sp;
+ 
++#ifndef LAMA_VM_UNCHECKED
+ 	vm_check_capacity(in, n);
++#endif
+ 	sp = vm_sp();
+ 	sp -= n;
+ 	vm_set_sp(sp);
+ 	return sp;
+ }
+@@ -169,7 +171,10 @@ static inline void frame_push(struct vm *vm, const struct insn *in,
+ {
+ 	aint *bp;
+ 	aint *sp;
+ 
++#ifdef LAMA_VM_UNCHECKED
++	vm_check_capacity(in, -FRAME_LOCALS);
++#endif
+ 	sp = vm_reserve(in, -FRAME_LOCALS);
+ 	bp = sp - FRAME_LOCALS - 1;
+ 	bp[FRAME_NARGS] = BOX(nargs);
+diff --git a/src/execute.c b/src/execute.c
+--- a/src/execute.c
++++ b/src/execute.c
+@@ -722,8 +722,11 @@ void run(struct unit *entry)
+ 	decode_insn(entry, code.offset, &in);
+ 	if (in.op != I_BEGIN)
+ 		die_at(insn_unit_name(&in), in.raw,
+ 		       "program entry must be BEGIN");
++#ifdef LAMA_VM_UNCHECKED
++	vm_check_capacity(&in, in.a);
++#endif
+ 	args = vm_reserve(&in, in.a);
+ 	for (i = 0; i < in.a; i++)
+ 		args[i] = BOX(0);
+ 	frame_push(&vm, &in, code_ref_none(), args + in.a, in.a);

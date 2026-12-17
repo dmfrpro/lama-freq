@@ -2,6 +2,7 @@ _final: prev: {
   lama = prev.lama.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./patches/0001-single-instruction-disassembler.patch
+      ./patches/0002-gc-munmap-byte-sizes.patch
     ];
 
     postBuild = (old.postBuild or "") + ''

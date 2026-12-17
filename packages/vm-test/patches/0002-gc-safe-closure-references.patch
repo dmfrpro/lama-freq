@@ -1,0 +1,51 @@
+diff --git a/src/execute.c b/src/execute.c
+--- a/src/execute.c
++++ b/src/execute.c
+@@ -19,6 +19,9 @@ enum {
+ 	STA_VALUE_INDEX = 0,
+ 	STA_INDEX_INDEX = 1,
+ 	STA_OBJECT_INDEX = 2,
++	CLOSURE_REFERENCE_SLOTS = 3,
++	CLOSURE_REFERENCE_VALUE_INDEX = 2,
++	CLOSURE_REFERENCE_MARKER = -1,
+ };
+ 
+ static const opcode_handler handlers[UINT8_MAX + 1];
+@@ -282,6 +285,14 @@ static struct code_ref op_sti(struct vm *vm, struct insn *in)
+ 
+ 	v = vm_pop(vm, in);
+ 	ref = (aint *)vm_pop(vm, in);
++	if (is_valid_heap_pointer((const size_t *)ref) &&
++	    TAG(TO_DATA(ref)->data_header) == CLOSURE_TAG &&
++	    ((aint *)ref)[0] == CLOSURE_REFERENCE_MARKER) {
++		aint *descriptor = (aint *)ref;
++		aint *closure = (aint *)descriptor[CLOSURE_REFERENCE_VALUE_INDEX];
++
++		ref = closure + UNBOX(descriptor[1]) + CLOSURE_CAPTURE_OFFSET;
++	}
+ 	*ref = v;
+ 	vm_push(in, v);
+ 	return in->next;
+@@ -418,6 +429,22 @@ static struct code_ref op_ld_clo(struct vm *vm, struct insn *in)
+ 
+ static struct code_ref op_lda(struct vm *vm, struct insn *in)
+ {
++	if (in->kind == K_CLO) {
++		aint *args;
++		aint closure;
++		void *object;
++
++		closure = vm->bp[UNBOX(vm->bp[FRAME_NARGS]) + CLOSURE_ARG_OFFSET];
++		vm_push(in, closure);
++		vm_push(in, BOX(in->a));
++		vm_push(in, CLOSURE_REFERENCE_MARKER);
++		args = vm_args(vm, in, CLOSURE_REFERENCE_SLOTS);
++		object = Bclosure(args, BOX(CLOSURE_REFERENCE_SLOTS - 1));
++		vm_release_args(args, CLOSURE_REFERENCE_SLOTS);
++		vm_push(in, (aint)object);
++		return in->next;
++	}
++
+ 	vm_push(in, (aint)insn_var_addr(vm, in));
+ 	return in->next;
+ }

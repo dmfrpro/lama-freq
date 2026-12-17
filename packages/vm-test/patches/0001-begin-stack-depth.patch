@@ -1,0 +1,58 @@
+diff --git a/include/vm.h b/include/vm.h
+--- a/include/vm.h
++++ b/include/vm.h
+@@ -152 +152 @@ struct insn {
+-	int32_t a, b;
++	int32_t a, b, stack_depth;
+diff --git a/include/execute_internal.h b/include/execute_internal.h
+--- a/include/execute_internal.h
++++ b/include/execute_internal.h
+@@ -90,12 +90,19 @@ static inline aint *vm_args(struct vm *vm, const struct insn *in, int32_t n)
+-static inline aint *vm_reserve(const struct insn *in, int32_t n)
+-{
+-	aint *sp;
+-
+-	sp = vm_sp();
+-	if ((size_t)(sp - vm_stack_mem - STACK_RESERVE_WORDS) < (size_t)n)
+-		die_at(insn_unit_name(in), in->raw, "operand stack overflow");
+-
+-	sp -= n;
+-	vm_set_sp(sp);
+-	return sp;
+-}
++static inline void vm_check_capacity(const struct insn *in, int32_t n)
++{
++	aint *sp;
++
++	sp = vm_sp();
++	if ((size_t)(sp - vm_stack_mem - STACK_RESERVE_WORDS) < (size_t)n)
++		die_at(insn_unit_name(in), in->raw, "operand stack overflow");
++}
++
++static inline aint *vm_reserve(const struct insn *in, int32_t n)
++{
++	aint *sp;
++
++	vm_check_capacity(in, n);
++	sp = vm_sp();
++	sp -= n;
++	vm_set_sp(sp);
++	return sp;
++}
+diff --git a/src/decode.c b/src/decode.c
+--- a/src/decode.c
++++ b/src/decode.c
+@@ -91 +91,2 @@ static void decode_begin(struct decoder *d, struct insn *in)
+-	in->b = nl;
++	in->b = (uint32_t)nl & 0xFFFF;
++	in->stack_depth = (uint32_t)nl >> 16;
+@@ -93 +94 @@ static void decode_begin(struct decoder *d, struct insn *in)
+-	d->cur_nlocals = nl;
++	d->cur_nlocals = in->b;
+diff --git a/src/execute.c b/src/execute.c
+--- a/src/execute.c
++++ b/src/execute.c
+@@ -467 +467,2 @@ static struct code_ref op_begin(struct vm *vm, struct insn *in)
+-	vm_init_locals(vm, in, in->b);
++	vm_check_capacity(in, in->b + in->stack_depth);
++	vm_init_locals(vm, in, in->b);

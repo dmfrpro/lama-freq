@@ -18,11 +18,14 @@ inputs.treefmt-nix.lib.mkWrapper pkgs {
   projectRootFile = "flake.nix";
 
   programs = {
+    clang-format.enable = true;
     black = {
       enable = true;
       includes = [
         "packages/test/*.py"
         "packages/oracle/*.py"
+        "packages/vm-test/*.py"
+        "scripts/*.py"
       ];
     };
     deadnix = {
@@ -39,6 +42,15 @@ inputs.treefmt-nix.lib.mkWrapper pkgs {
     };
   };
 
+  settings.formatter.make-format = {
+    command = pkgs.lib.getExe pkgs.mbake;
+    options = [ "format" ];
+    includes = [
+      "**/Makefile"
+      "**/makefile"
+      "**/*.mk"
+    ];
+  };
   settings.formatter.black.options = [
     "--line-length"
     "120"
@@ -50,10 +62,15 @@ inputs.treefmt-nix.lib.mkWrapper pkgs {
       "--target-version"
       "mojo"
     ];
-    includes = [ "packages/lama-freq/src/*.mojo" ];
+    includes = [
+      "packages/lama-freq/src/*.mojo"
+    ];
   };
   settings.formatter.nufmt = {
     command = pkgs.lib.getExe pkgs.nufmt;
-    includes = [ "packages/test/*.nu" ];
+    includes = [
+      "packages/test/*.nu"
+      "scripts/*.nu"
+    ];
   };
 }
