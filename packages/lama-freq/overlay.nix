@@ -2,6 +2,8 @@ _final: prev: {
   lama = prev.lama.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./patches/0001-single-instruction-disassembler.patch
+
+      # Conflicts with https://github.com/PLTools/Lama/pull/46
       ./patches/0002-gc-munmap-byte-sizes.patch
     ];
 
